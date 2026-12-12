@@ -5,6 +5,7 @@
  * TaskManager) and the rebuild pipeline. The merged canonical store lives in
  * SQL; only a small lookup cache is held in memory.
  */
+import { normaliseTitle } from '../parser/utils.js';
 import { createHash } from 'crypto';
 import fs from 'fs/promises';
 import { config as appConfig } from '../config/index.js';
@@ -404,6 +405,26 @@ export class AnimeDatabase {
         ...related.flat(),
       ]);
       if (titles.length) entry.siblingTitles = titles;
+      if (
+        season === undefined &&
+        (idType === 'malId' || idType === 'kitsuId') &&
+        entry.synonyms?.length
+      ) {
+        const siblingKeys = new Set(
+          related
+            .flat()
+            .filter((record) => record.rid !== chosen.rid)
+            .flatMap((record) => [record.title, ...(record.synonyms ?? [])])
+            .filter((title): title is string => !!title)
+            .map(normaliseTitle)
+        );
+        const primary = normaliseTitle(entry.title ?? '');
+        entry.sharedEpisodeAliases = entry.synonyms.filter(
+          (alias) =>
+            normaliseTitle(alias) !== primary &&
+            siblingKeys.has(normaliseTitle(alias))
+        );
+      }
     }
 
     this.cache.set(key, entry);

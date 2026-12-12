@@ -38,6 +38,8 @@ import { mergeSources, type SourceBatch } from './merger.js';
 import { filterCandidatesBySeasonType, selectBestRecord } from './selector.js';
 import { buildAnimeEntry } from './builder.js';
 import { getSiblingTitles } from './sibling-titles.js';
+import { isTvTmdbMapping } from './enrich.js';
+import { getEntryEpisodeTitles } from './episode-titles.js';
 
 const logger = createLogger('anime-database');
 
@@ -329,11 +331,11 @@ export class AnimeDatabase {
    * Identity of the data a build was made from. The ETag is the real signal;
    * file size covers the rare source that serves none.
    *
-   * A parsing change with no source change is not covered: run the
-   * `anime-db-rebuild` task, or wait for the next refresh.
+   * Include the parser version so cached source files are rebuilt when
+   * their interpretation changes.
    */
   private async fingerprint(sources: readonly AnimeSource[]): Promise<string> {
-    const parts: string[] = [];
+    const parts = ['tmdb-media-type-v2'];
     for (const source of sources) {
       const etag = await readCachedEtag(source.filePath);
       const size = await fs
@@ -369,10 +371,12 @@ export class AnimeDatabase {
     idType: IdType,
     idValue: IdValue,
     season?: number,
-    episode?: number
+    episode?: number,
+    mediaType?: string
   ): Promise<AnimeEntry | null> {
     if (this.disabled) return null;
-    const key = `${idType}:${canonicalIdValue(idValue)}:${season ?? ''}:${episode ?? ''}`;
+    const tmdbMovieLookup = idType === 'themoviedbId' && mediaType === 'movie';
+    const key = `${idType}:${canonicalIdValue(idValue)}:${season ?? ''}:${episode ?? ''}${tmdbMovieLookup ? ':movie' : ''}`;
     const cached = this.cache.get(key);
     if (cached !== undefined) {
       // Re-insert so the hot set survives eviction.
@@ -381,10 +385,14 @@ export class AnimeDatabase {
       return cached;
     }
 
-    const candidates = await AnimeRepository.findCandidates(idType, idValue);
+    const records = await AnimeRepository.findCandidates(idType, idValue);
+    const candidates = tmdbMovieLookup
+      ? records.filter((record) => !isTvTmdbMapping(record.tmdb))
+      : records;
     const chosen = chooseRecord(candidates, idType, idValue, season, episode);
     const entry = chosen ? buildSelectedEntry(chosen, idType, idValue) : null;
     if (chosen && entry && episode !== undefined) {
+      let incomplete = false;
       const related = await Promise.all(
         (['imdbId', 'thetvdbId', 'themoviedbId'] as const)
           .filter((key) => key !== idType && entry.mappings?.[key])
@@ -395,6 +403,7 @@ export class AnimeDatabase {
                   { error, key },
                   'failed to load anime sibling titles'
                 );
+                incomplete = true;
                 return [];
               }
             )
@@ -424,6 +433,20 @@ export class AnimeDatabase {
             normaliseTitle(alias) !== primary &&
             siblingKeys.has(normaliseTitle(alias))
         );
+      }
+      if (
+        season !== undefined &&
+        ['imdbId', 'thetvdbId', 'themoviedbId'].includes(idType)
+      ) {
+        // Missing siblings cannot establish that an alias is unique. Retry on the next lookup.
+        if (incomplete) {
+          entry.localEpisodeTitles = [];
+          return entry;
+        }
+        entry.localEpisodeTitles = getEntryEpisodeTitles(chosen, [
+          ...candidates,
+          ...related.flat(),
+        ]);
       }
     }
 
@@ -494,7 +517,7 @@ function buildSelectedEntry(
   idValue: IdValue
 ): AnimeEntry {
   const entry = buildAnimeEntry(chosen);
-  // match keys follow this id, so a hint-found entry must not carry another
+  // Match keys follow this ID even when the record was found through a hint.
   if (idType === 'imdbId') {
     entry.mappings = { ...entry.mappings, imdbId: String(idValue) };
   }

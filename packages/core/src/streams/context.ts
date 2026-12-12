@@ -22,6 +22,11 @@ import {
 } from '../builtins/utils/general.js';
 import { iso6391ToLanguage } from '../utils/languages.js';
 import { config as appConfig } from '../config/index.js';
+import {
+  getExternalEntryEpisode,
+  mapExternalEpisodeToTmdb,
+} from '../anime-database/episode-coordinates.js';
+import { getExternalEpisodeTitles } from '../anime-database/episode-titles.js';
 
 const logger = createLogger('stream-context');
 
@@ -29,6 +34,7 @@ const logger = createLogger('stream-context');
  * Extended metadata that includes additional fields computed during context build
  */
 export interface ExtendedMetadata extends Metadata {
+  localEpisodeTitles?: string[];
   absoluteEpisode?: number;
   relativeAbsoluteEpisode?: number; // Episode number within current AniDB entry (for split entries)
   seasonYear?: number; // For anime, the year of the season (e.g., 2021 for "Winter 2021")
@@ -166,7 +172,8 @@ export class StreamContext {
         parsedId.type,
         parsedId.value,
         parsedId.season ? Number(parsedId.season) : undefined,
-        parsedId.episode ? Number(parsedId.episode) : undefined
+        parsedId.episode ? Number(parsedId.episode) : undefined,
+        type
       );
       if (animeEntry) isAnime = true;
 
@@ -329,16 +336,24 @@ export class StreamContext {
           }
         }
 
-        // A direct MAL/Kitsu request provides an authoritative episode number
-        // within the selected anime entry, even when it equals the parent absolute.
-        if (this.animeEntry && this.animeEpisode !== undefined) {
-          relativeAbsoluteEpisode = this.animeEpisode;
+        if (this.animeEntry && this.parsedId) {
+          relativeAbsoluteEpisode =
+            this.animeEpisode ??
+            getExternalEntryEpisode(this.parsedId, this.animeEntry) ??
+            relativeAbsoluteEpisode;
         }
 
         const extendedMetadata: ExtendedMetadata = {
           ...metadata,
           absoluteEpisode,
           relativeAbsoluteEpisode,
+          localEpisodeTitles: this.parsedId
+            ? getExternalEpisodeTitles(
+                this.parsedId,
+                this.animeEntry,
+                absoluteEpisode
+              )
+            : undefined,
           seasonYear: this.animeEntry?.animeSeason?.year ?? undefined,
         };
 
@@ -445,11 +460,13 @@ export class StreamContext {
               Number(requestParsedId.episode) -
               1;
           } else {
-            ({ seasonNumber, episodeNumber } = getTmdbEpisode(
-              this.parsedId,
-              animeEntry,
-              metadata.seasons ?? []
-            ));
+            ({ seasonNumber, episodeNumber } =
+              mapExternalEpisodeToTmdb(this.parsedId, animeEntry) ??
+              getTmdbEpisode(
+                this.parsedId,
+                animeEntry,
+                metadata.seasons ?? []
+              ));
           }
           logger.debug(
             {
@@ -595,19 +612,20 @@ export class StreamContext {
    * Get episode air date, waiting for fetch if needed.
    */
   public async getEpisodeAirDate(): Promise<string | undefined> {
-    if (this._episodeDetails !== undefined) {
-      return this._episodeDetails.airDate;
+    if (this._episodeDetails === undefined) {
+      if (!this._episodeDetailsPromise) {
+        this.startEpisodeDetailsFetch();
+      }
+      if (this._episodeDetailsPromise) {
+        this._episodeDetails = await this._episodeDetailsPromise;
+      }
     }
 
-    if (!this._episodeDetailsPromise) {
-      this.startEpisodeDetailsFetch();
-    }
+    return this.episodeAirDate || (await this.getMetadata())?.episodeAirDate;
+  }
 
-    if (this._episodeDetailsPromise) {
-      this._episodeDetails = await this._episodeDetailsPromise;
-    }
-
-    return this._episodeDetails?.airDate;
+  private get episodeAirDate(): string | undefined {
+    return this._episodeDetails?.airDate || this._metadata?.episodeAirDate;
   }
 
   public async getEpisodeRuntime(): Promise<number | undefined> {
@@ -657,9 +675,14 @@ export class StreamContext {
   private computeAgeInDays(): number | undefined {
     const episodeDate =
       this.type === 'series'
-        ? this._episodeDetails?.airDate || this._metadata?.episodeReleased
+        ? this.episodeAirDate || this._metadata?.episodeReleased
         : undefined;
     if (episodeDate) {
+      // Date-only episode values describe UTC calendar days, even on a
+      // server west of UTC or across a daylight saving transition.
+      if (/^\d{4}-\d{2}-\d{2}$/.test(episodeDate)) {
+        return Math.floor((Date.now() - Date.parse(episodeDate)) / 86_400_000);
+      }
       return this.getDaysSince(episodeDate);
     } else if (this._metadata?.releaseDate) {
       return this.getDaysSince(this._metadata.releaseDate);

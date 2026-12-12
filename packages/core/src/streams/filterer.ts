@@ -23,6 +23,7 @@ import {
   normaliseTitle,
   preprocessTitle,
   reconcileParsedName,
+  reconcileBareAnimeEpisode,
   titleMatchWithLang,
 } from '../parser/utils.js';
 import {
@@ -510,6 +511,16 @@ class StreamFilterer {
         );
         stream.parsedFile.title = reconciled.title;
         stream.parsedFile.year = reconciled.year;
+        if (isAnime && type === 'series') {
+          stream.parsedFile = reconcileBareAnimeEpisode(
+            stream.parsedFile,
+            requestedTitleStrings,
+            [
+              requestedMetadata?.absoluteEpisode,
+              requestedMetadata?.relativeAbsoluteEpisode,
+            ]
+          );
+        }
       }
     }
 

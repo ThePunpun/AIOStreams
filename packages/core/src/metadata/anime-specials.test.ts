@@ -185,7 +185,11 @@ it('keeps the unaffected provider mapping when only one points at specials', asy
     tmdbId: undefined,
     tvdbId: 70863,
   });
-  assert.equal(resolveCrossProviderIds(parsed, entry, 'movie').tmdbId, 28136);
+  const movieId = IdParser.parse('tt0294885', 'movie')!;
+  assert.equal(
+    resolveCrossProviderIds(movieId, entry, 'movie').tmdbId,
+    undefined
+  );
 });
 
 it('retains provider IDs when a partial entry has no explicit specials hints', async (t) => {

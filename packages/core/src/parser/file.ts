@@ -1,7 +1,7 @@
 import type { ParsedResult } from '@aiostreams/release-parser';
 import { PARSE_REGEX } from './regex.js';
 import { ParsedFile } from '../db/schemas.js';
-import { parseTorrentTitleCached } from './title.js';
+import { parseTorrentTitleCached, decodeReleaseName } from './title.js';
 import { BoundedMap } from '../utils/bounded-map.js';
 import { RESOLUTIONS } from '../utils/constants.js';
 import { mapLanguageCode, convertLangCodeToName } from '../utils/languages.js';
@@ -113,6 +113,7 @@ class FileParser {
   }
 
   private static read(filename: string, parsed: ParsedResult): ParsedFile {
+    filename = decodeReleaseName(filename);
     const parsedTitle = parsed.title;
     // prevent the title from being parsed for info
     if (parsedTitle && parsedTitle.length > 4) {

@@ -48,13 +48,24 @@ function parseItemName(name: string): ItemParse {
 }
 
 /**
+ * Preserve existing library comparisons for punctuation and ampersands:
+ * S.W.A.T. matches SWAT, and Law & Order matches Law and Order. Search queries
+ * instead use spaces for these separators.
+ */
+function cleanLibraryTitle(title: string): string {
+  return cleanTitle(
+    title.replace(/[.,~·‐‑–—…：；／＼｜＿．]/gu, '').replaceAll('&', 'and')
+  );
+}
+
+/**
  * Matches title-based criteria against a download item name.
  */
 export function isItemMatch(
   itemName: string,
   metadata: SearchMetadata,
   parsedId: ParsedId,
-  cleanedTitles: string[] = metadata.titles.map((title) => cleanTitle(title))
+  cleanedTitles: string[] = metadata.titles.map(cleanLibraryTitle)
 ): boolean {
   const parsed = parseItemName(itemName);
   const preprocessedTitle = preprocessTitle(
@@ -64,8 +75,9 @@ export function isItemMatch(
   );
 
   // Title match
+
   if (
-    !titleMatch(cleanTitle(preprocessedTitle), cleanedTitles, {
+    !titleMatch(cleanLibraryTitle(preprocessedTitle), cleanedTitles, {
       threshold: TITLE_MATCH_THRESHOLD,
     })
   ) {
@@ -127,7 +139,7 @@ export async function matchTorrents(
   sourceServiceId?: BuiltinServiceId
 ): Promise<Torrent[]> {
   const results: Torrent[] = [];
-  const cleanedTitles = metadata.titles.map((title) => cleanTitle(title));
+  const cleanedTitles = metadata.titles.map(cleanLibraryTitle);
 
   for (const item of items) {
     if (turnSpent()) await nextTurn();
@@ -159,7 +171,7 @@ export async function matchNzbs(
   sourceServiceId?: BuiltinServiceId
 ): Promise<NZB[]> {
   const results: NZB[] = [];
-  const cleanedTitles = metadata.titles.map((title) => cleanTitle(title));
+  const cleanedTitles = metadata.titles.map(cleanLibraryTitle);
 
   for (const item of items) {
     if (turnSpent()) await nextTurn();

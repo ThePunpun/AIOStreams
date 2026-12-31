@@ -22,6 +22,7 @@ import {
   usesCapability,
 } from '../../utils/index.js';
 import { config as appConfig } from '../../config/index.js';
+import { getExternalEpisodeTitles } from '../../anime-database/episode-titles.js';
 import { findHashes } from '../../torrent/metainfo/index.js';
 import {
   BuiltinDebridServices,
@@ -44,8 +45,7 @@ import {
   filterTorrentsBeforeFetch,
 } from '../utils/debrid.js';
 import {
-  calculateAbsoluteEpisode,
-  isNonAnimeAbsoluteEligible,
+  resolveEpisodeNumbers,
   isPredominantlyLatin,
 } from '../utils/general.js';
 import { MetadataService } from '../../metadata/service.js';
@@ -369,10 +369,12 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
       season: searchMetadata.season,
       episode: searchMetadata.episode,
       absoluteEpisode: searchMetadata.absoluteEpisode,
+      animeAbsoluteEpisode: searchMetadata.animeAbsoluteEpisode,
       relativeAbsoluteEpisode: searchMetadata.relativeAbsoluteEpisode,
       tvdbSeason: searchMetadata.tvdbSeason,
       tvdbEpisode: searchMetadata.tvdbEpisode,
       animeEntryTitles: searchMetadata.animeEntryTitles,
+      localEpisodeTitles: searchMetadata.localEpisodeTitles,
       airDates: searchMetadata.airDates,
       isDateBased: searchMetadata.isDateBased,
       imdbId: searchMetadata.imdbId,
@@ -521,6 +523,14 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
         `${titlePlaceholder}${metadata.year ? ` ${metadata.year}` : ''}`
       );
     } else if (parsedId.mediaType === 'series' && addSeasonEpisode) {
+      // A translated anime episode belongs to an individual part. Do not mix
+      // its titles and numbering with the external show's numbering scheme.
+      const scopedTitles = metadata.localEpisodeTitles;
+      // Query titles have already been cleaned (e.g. '&' may become a space).
+      const localTitleKeys = new Set(
+        scopedTitles?.map((title) => normaliseTitle(cleanTitle(title)))
+      );
+      const primaryKey = scopedTitles && normaliseTitle(metadata.primaryTitle);
       const normSeen = new Set(titles.map((t) => normaliseTitle(t)));
       const variantTitles: string[] = [];
       const addVariant = (title: string) => {
@@ -546,6 +556,8 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
           ) {
             // year tagging is language-agnostic
             for (const title of titles.slice(0, 2)) {
+              const key = normaliseTitle(title);
+              if (key !== primaryKey && localTitleKeys.has(key)) continue;
               addVariant(`${title} ${year}`);
             }
           }
@@ -566,6 +578,29 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
         ? [...titles, ...variantTitles]
         : titles;
 
+      const showTitles = scopedTitles
+        ? seriesTitles.filter(
+            (title) =>
+              normaliseTitle(title) === primaryKey ||
+              !localTitleKeys.has(normaliseTitle(title))
+          )
+        : seriesTitles;
+      let localTitles = scopedTitles
+        ? seriesTitles.filter((title) =>
+            localTitleKeys.has(normaliseTitle(title))
+          )
+        : seriesTitles;
+      if (scopedTitles && localTitles.length === 0) {
+        // A default/limited title selection may contain only the parent title.
+        // Prefer one verified entry title, never the broad parent as fallback.
+        const fallback = scopedTitles.find(
+          (title) =>
+            !appConfig.builtins.scrape.latinQueriesOnly ||
+            isPredominantlyLatin(cleanTitle(title))
+        );
+        if (fallback) localTitles = [cleanTitle(fallback)];
+      }
+
       // season numbers are meaningless in release names when episodes are
       // numbered continuously across seasons
       const continuousAbsolute = (metadata.resolvedSeasonFirstEpisode ?? 1) > 1;
@@ -577,7 +612,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
       ) {
         addQuery(
           `${titlePlaceholder} S${parsedId.season!.toString().padStart(2, '0')}`,
-          seriesTitles
+          showTitles
         );
       }
       if (metadata.absoluteEpisode) {
@@ -585,29 +620,29 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
           metadata.isAnime
             ? `${titlePlaceholder} ${metadata.absoluteEpisode!.toString().padStart(2, '0')}`
             : `${titlePlaceholder} E${metadata.absoluteEpisode!.toString().padStart(2, '0')}`,
-          seriesTitles
+          showTitles
         );
       } else if (parsedId.episode && !parsedId.season) {
         addQuery(
           `${titlePlaceholder} E${parsedId.episode!.toString().padStart(2, '0')}`,
-          seriesTitles
+          showTitles
         );
       }
       if (
-        // Search the anime-entry-relative episode when it differs from the
-        // parent show's absolute episode.
+        // Preserve direct anime-ID queries and scope translated external queries.
         metadata.relativeAbsoluteEpisode !== undefined &&
-        metadata.relativeAbsoluteEpisode !== metadata.absoluteEpisode
+        (scopedTitles !== undefined ||
+          metadata.relativeAbsoluteEpisode !== metadata.absoluteEpisode)
       ) {
         addQuery(
           `${titlePlaceholder} ${metadata.relativeAbsoluteEpisode.toString().padStart(2, '0')}`,
-          seriesTitles
+          localTitles
         );
       }
       if (parsedId.season && parsedId.episode && !continuousAbsolute) {
         addQuery(
           `${titlePlaceholder} S${parsedId.season!.toString().padStart(2, '0')}E${parsedId.episode!.toString().padStart(2, '0')}`,
-          seriesTitles
+          showTitles
         );
       }
       // date-based releases are named by air date
@@ -624,7 +659,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
     } else {
       addQuery(titlePlaceholder);
     }
-    return queries;
+    return [...new Set(queries)];
   }
 
   protected abstract _searchTorrents(parsedId: ParsedId): Promise<Torrent[]>;
@@ -649,7 +684,8 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
       parsedId.type,
       parsedId.value,
       parsedId.season ? Number(parsedId.season) : undefined,
-      parsedId.episode ? Number(parsedId.episode) : undefined
+      parsedId.episode ? Number(parsedId.episode) : undefined,
+      type
     );
 
     // Extract seasonYear from anime entry
@@ -666,109 +702,13 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
       tvdbApiKey: this.userData.tvdbApiKey,
     }).getMetadata(parsedId, type === 'movie' ? 'movie' : 'series');
 
-    // Calculate absolute episode if needed
-    let absoluteEpisode: number | undefined;
-    let relativeAbsoluteEpisode: number | undefined;
-    const nonAnimeAbsolute =
-      !animeEntry && isNonAnimeAbsoluteEligible(metadata);
-    if (
-      (animeEntry || nonAnimeAbsolute) &&
-      parsedId.season &&
-      parsedId.episode &&
-      metadata.seasons
-    ) {
-      const seasons = metadata.seasons.map(
-        ({ season_number, episode_count }) => ({
-          number: season_number.toString(),
-          episodes: episode_count,
-        })
+    const { absoluteEpisode, relativeAbsoluteEpisode, animeAbsoluteEpisode } =
+      resolveEpisodeNumbers(
+        parsedId,
+        metadata,
+        animeEntry,
+        requestedAnimeEpisode
       );
-      if (nonAnimeAbsolute && (metadata.resolvedSeasonFirstEpisode ?? 1) > 1) {
-        // episodes are already numbered continuously across seasons
-        absoluteEpisode = Number(parsedId.episode);
-      } else {
-        this.logger.debug(
-          `Calculating absolute episode with current season and episode: ${parsedId.season}, ${parsedId.episode} and seasons: ${JSON.stringify(seasons)}`
-        );
-        // Calculate base absolute episode
-        absoluteEpisode = Number(
-          calculateAbsoluteEpisode(parsedId.season, parsedId.episode, seasons)
-        );
-      }
-    }
-    if (animeEntry && parsedId.season && parsedId.episode && metadata.seasons) {
-      const seasons = metadata.seasons.map(
-        ({ season_number, episode_count }) => ({
-          number: season_number.toString(),
-          episodes: episode_count,
-        })
-      );
-
-      // Calculate relative absolute episode (within current AniDB entry)
-      // Find the first season of this AniDB entry
-      const startingSeason =
-        animeEntry.imdb?.seasonNumber ??
-        animeEntry.tvdb?.seasonNumber ??
-        animeEntry.trakt?.seasonNumber ??
-        animeEntry.tmdb?.seasonNumber;
-
-      if (startingSeason) {
-        // Calculate absolute episode from the starting season (AniDB episode number)
-        const currentSeasonNum = Number(parsedId.season);
-        const episodeNum = Number(parsedId.episode);
-        let totalEpisodesBeforeCurrentSeason = 0;
-
-        for (const s of seasons.filter((s) => s.number !== '0')) {
-          const seasonNum = Number(s.number);
-          if (seasonNum < startingSeason) continue; // Skip seasons before this AniDB entry
-          if (s.number === parsedId.season) break;
-          totalEpisodesBeforeCurrentSeason += s.episodes;
-        }
-
-        const calculated = totalEpisodesBeforeCurrentSeason + episodeNum;
-        // Only set if different from regular episode number
-        if (calculated !== episodeNum) {
-          relativeAbsoluteEpisode = calculated;
-        }
-      }
-
-      const parsedSeasonRecord = seasons.find(
-        (s) => s.number === parsedId.season
-      );
-      const isAlreadyAbsoluteForNonImdb =
-        parsedSeasonRecord !== undefined &&
-        Number(parsedId.episode) > parsedSeasonRecord.episodes;
-
-      if (
-        animeEntry?.imdb?.nonImdbEpisodes &&
-        absoluteEpisode &&
-        parsedId.type === 'imdbId' &&
-        !isAlreadyAbsoluteForNonImdb
-      ) {
-        const nonImdbEpisodesBefore = animeEntry.imdb.nonImdbEpisodes.filter(
-          (ep) => ep < absoluteEpisode!
-        ).length;
-        if (nonImdbEpisodesBefore > 0) {
-          absoluteEpisode += nonImdbEpisodesBefore;
-        }
-
-        if (relativeAbsoluteEpisode) {
-          const nonImdbEpisodesBeforeRelative =
-            animeEntry.imdb.nonImdbEpisodes.filter(
-              (ep) => ep < relativeAbsoluteEpisode!
-            ).length;
-          if (nonImdbEpisodesBeforeRelative > 0) {
-            relativeAbsoluteEpisode += nonImdbEpisodesBeforeRelative;
-          }
-        }
-      }
-    }
-
-    // A direct MAL/Kitsu request gives us an authoritative episode coordinate
-    // within the selected anime entry, even when it equals the parent absolute.
-    if (animeEntry && requestedAnimeEpisode !== undefined) {
-      relativeAbsoluteEpisode = requestedAnimeEpisode;
-    }
 
     // // Map IDs
     const imdbId =
@@ -792,6 +732,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
       season: parsedId.season ? Number(parsedId.season) : undefined,
       episode: parsedId.episode ? Number(parsedId.episode) : undefined,
       absoluteEpisode,
+      animeAbsoluteEpisode,
       relativeAbsoluteEpisode,
       animeEntryTitles:
         animeEntry && requestedAnimeEpisode !== undefined
@@ -799,6 +740,11 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
               (title): title is string => !!title
             )
           : undefined,
+      localEpisodeTitles: getExternalEpisodeTitles(
+        parsedId,
+        animeEntry,
+        absoluteEpisode
+      ),
       year: metadata.year,
       seasonYear,
       imdbId,

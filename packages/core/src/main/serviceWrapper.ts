@@ -357,6 +357,7 @@ async function buildMetadata(
       : undefined;
 
   return {
+    mediaType: context.type === 'movie' ? 'movie' : undefined,
     titles: contextMetadata.titles?.map((t) => t.title) ?? [
       contextMetadata.title,
     ],

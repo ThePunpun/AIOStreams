@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { toUnixSeconds } from '../../release-blocklist/index.js';
 import { ParsedId } from '../../utils/id-parser.js';
 import {
   constants,
@@ -255,6 +256,7 @@ export class EasynewsSearchAddon extends BaseDebridAddon<EasynewsSearchAddonConf
         nzb: nzbUrl,
         easynewsUrl,
         age,
+        publishedAt: toUnixSeconds(item.posted) ?? undefined,
         title: item.title,
         indexer: 'Easynews',
         size: item.size,

@@ -4,7 +4,7 @@ import {
   extractInfoHashFromMagnet,
   extractTrackersFromMagnet,
 } from '../utils/debrid.js';
-import { parseAgeString } from '../../parser/utils.js';
+import { minuteAgeTimestamp, parseAgeString } from '../../parser/utils.js';
 
 export interface Torrent {
   hash: string;
@@ -13,6 +13,7 @@ export interface Torrent {
   size: number;
   indexer: string;
   age?: number;
+  publishedAt?: number;
   seeders?: number;
   type: 'torrent' | 'usenet';
   sources: string[];
@@ -33,6 +34,7 @@ export function convertDataToTorrents(
     size: file.size,
     indexer: file.tracker,
     age: parseAgeString(file.age),
+    publishedAt: minuteAgeTimestamp(file.age),
     type: file.type,
     userSearch: file.user_search,
     seeders:

@@ -248,6 +248,7 @@ interface BaseFile {
   group?: string;
   parsedMediaInfo?: ParsedMediaInfo;
   age?: number; // age in hours
+  publishedAt?: number; // Unix seconds, for display without rounding the filter age
   downloadvolumefactor?: number; // multiplier for the download volume that counts toward the user’s account on the tracker
   library?: boolean; // whether the file is already in the user's library
 }

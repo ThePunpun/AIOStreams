@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { toUnixSeconds } from '../../release-blocklist/index.js';
 import { ParsedId } from '../../utils/id-parser.js';
 import { createLogger } from '../../utils/index.js';
 import { Torrent, NZB } from '../../debrid/index.js';
@@ -80,6 +81,7 @@ export class TorznabAddon extends BaseNabAddon<NabAddonConfig, TorznabApi> {
         guid: result.guid,
         downloadUrl,
         age: result.pubDate ? ageInHoursSince(result.pubDate) : undefined,
+        publishedAt: toUnixSeconds(result.pubDate) ?? undefined,
         sources: result.torznab?.magneturl?.toString()
           ? extractTrackersFromMagnet(result.torznab.magneturl.toString())
           : [],

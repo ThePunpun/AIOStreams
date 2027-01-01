@@ -33,6 +33,52 @@ type TiebreakerCmp = (
 
 const logger = createLogger('deduplicator');
 
+const isUsenetStream = (s: ParsedStream) =>
+  s.type === 'usenet' || s.type === 'stremio-usenet';
+
+function hasUsenetAge(s: ParsedStream): s is ParsedStream & { age: number } {
+  return (
+    isUsenetStream(s) &&
+    s.age !== undefined &&
+    Number.isFinite(s.age) &&
+    // Easynews also reports zero for a missing or invalid post date.
+    (s.age > 0 ||
+      (s.age === 0 &&
+        s.publishedAt !== undefined &&
+        s.publishedAt > 0 &&
+        s.publishedAt <= Date.now() / 1000))
+  );
+}
+
+/**
+ * Pairwise 24h ties are not transitive: 24h ties 48h, 48h ties 72h,
+ * but 72h must not beat 24h. Anchor the window to the newest eligible
+ * post within each higher-priority group. Keep the original list intact
+ * for attribution and same-release failover.
+ */
+function withinAgeWindow(
+  streams: ParsedStream[],
+  age: Tiebreaker | undefined,
+  preferLibrary: boolean
+): ParsedStream[] {
+  if (!age || streams.length < 3 || !streams.some(hasUsenetAge)) return streams;
+  const key = (s: ParsedStream) =>
+    JSON.stringify([
+      preferLibrary && !!s.library,
+      s.service?.id,
+      age.position === 'after_addon' ? s.addon.preset.id : null,
+    ]);
+  const newest = new Map<string, number>();
+  for (const stream of streams) {
+    if (!hasUsenetAge(stream)) continue;
+    const group = key(stream);
+    newest.set(group, Math.min(newest.get(group) ?? Infinity, stream.age));
+  }
+  return streams.filter(
+    (s) => !hasUsenetAge(s) || s.age - newest.get(key(s))! <= 24
+  );
+}
+
 /**
  * Build the seeders/age tiebreaker comparator from the user's config. Shared by
  * winner selection and same-release variant ordering so both honour the same
@@ -48,6 +94,8 @@ function makeTiebreakerCmp(tiebreakers: Tiebreaker[]): TiebreakerCmp {
       seedersEntry &&
       (position === 'any' || seedersEntry.position === position) &&
       (type === 'p2p' || type === 'uncached') &&
+      !isUsenetStream(a) &&
+      !isUsenetStream(b) &&
       a.torrent?.seeders !== undefined &&
       b.torrent?.seeders !== undefined &&
       (a.torrent.seeders || 0) !== (b.torrent.seeders || 0)
@@ -57,9 +105,9 @@ function makeTiebreakerCmp(tiebreakers: Tiebreaker[]): TiebreakerCmp {
     if (
       usenetEntry &&
       (position === 'any' || usenetEntry.position === position) &&
-      (type === 'usenet' || type === 'stremio-usenet') &&
-      a.age !== undefined &&
-      b.age !== undefined &&
+      // The partition is 'cached' or 'uncached' for service-backed NZBs.
+      hasUsenetAge(a) &&
+      hasUsenetAge(b) &&
       Math.abs(a.age - b.age) > 24
     ) {
       return a.age - b.age;
@@ -94,7 +142,7 @@ function dedupKeys(
     streamKeys.push(`filename:${normalisedFilename}`);
   }
 
-  const isUsenet = stream.type === 'usenet' || stream.type === 'stremio-usenet';
+  const isUsenet = isUsenetStream(stream);
 
   // Some addons provide fileIdx (to distinguish multiple files
   // within a single torrent), while others don't. This creates an unavoidable trade-off
@@ -226,6 +274,9 @@ class StreamDeduplicator {
     // Shared by per-type winner selection and same-release variant ordering.
     const tiebreakerCmp = makeTiebreakerCmp(deduplicator.tiebreakers ?? []);
 
+    const ageRule = deduplicator.tiebreakers?.find(
+      (t) => t.type === 'usenet_age'
+    );
     const libraryCmp = (a: ParsedStream, b: ParsedStream): number => {
       if (deduplicator.libraryBehaviour !== 'prefer') return 0;
       if (a.library && !b.library) return -1;
@@ -260,8 +311,36 @@ class StreamDeduplicator {
 
     for (const group of duplicateGroups) {
       const groupWinners: ParsedStream[] = [];
+      // Copies each winner displaced within its own partition (the whole type
+      // for single_result, its service for per_service, its addon for
+      // per_addon), and copies dropped before any partition was chosen.
+      const discardedBy = new Map<ParsedStream, ParsedStream[]>();
+      // A drop and the type of the surviving result that displaced it.
+      const droppedEarly: { stream: ParsedStream; by: string }[] = [];
+      const winnerMode = new Map<ParsedStream, string>();
+      const winnerType = new Map<ParsedStream, string>();
+      // Survivors that were never deduplicated (a type with deduplication
+      // off, excluded addons). They can displace other copies, so they get
+      // attribution too, but they are never merged into.
+      const retainedOf = (type: string) =>
+        (streamsByType.get(type) ?? []).filter((s) => processedStreams.has(s));
+      const attributed = new Set<ParsedStream>();
+      // The mode a survivor was deduplicated under. A retained survivor has
+      // no winner entry, so its type's configured mode decides (disabled
+      // means the whole type).
+      const modeOf = (s: ParsedStream) =>
+        winnerMode.get(s) ??
+        (deduplicator[typeOf.get(s) as keyof typeof deduplicator] as
+          string | undefined);
+      const partitionOf = (m: string | undefined, s: ParsedStream) =>
+        m === 'per_service'
+          ? s.service?.id
+          : m === 'per_addon'
+            ? s.addon?.preset.id
+            : '';
       // Group streams by type
       const streamsByType = new Map<string, ParsedStream[]>();
+      const typeOf = new Map<ParsedStream, string>();
       for (const stream of group) {
         let type = stream.type as string;
         if (
@@ -276,6 +355,7 @@ class StreamDeduplicator {
           // ensure that passthrough streams are not deduplicated by adding each to a separate group
           type = `passthrough-${Math.random()}`;
         }
+        typeOf.set(stream, type);
         const typeGroup = streamsByType.get(type) || [];
         typeGroup.push(stream);
         streamsByType.set(type, typeGroup);
@@ -336,13 +416,19 @@ class StreamDeduplicator {
             ? rawTypeStreams.filter((s) => s.library)
             : rawTypeStreams;
 
+        const select = (candidates: ParsedStream[]) =>
+          withinAgeWindow(
+            candidates,
+            ageRule,
+            deduplicator.libraryBehaviour === 'prefer'
+          ).sort((a, b) =>
+            this.compareByPriority(a, b, type, tiebreakerCmp, libraryCmp)
+          )[0];
+        const winnersBefore = groupWinners.length;
         switch (mode) {
           case 'single_result': {
             // Keep one result with highest priority service and addon
-            let selectedStream = typeStreams.sort((a, b) =>
-              this.compareByPriority(a, b, type, tiebreakerCmp, libraryCmp)
-            )[0];
-            groupWinners.push(selectedStream);
+            groupWinners.push(select(typeStreams));
             break;
           }
           case 'per_service': {
@@ -362,11 +448,7 @@ class StreamDeduplicator {
                 },
                 {} as Record<string, ParsedStream[]>
               )
-            ).map((serviceStreams) => {
-              return serviceStreams.sort((a, b) =>
-                this.compareByPriority(a, b, type, tiebreakerCmp, libraryCmp)
-              )[0];
-            });
+            ).map(select);
             for (const stream of perServiceStreams) {
               groupWinners.push(stream);
             }
@@ -388,16 +470,174 @@ class StreamDeduplicator {
                 },
                 {} as Record<string, ParsedStream[]>
               )
-            ).map((addonStreams) => {
-              return addonStreams.sort((a, b) =>
-                this.compareByPriority(a, b, type, tiebreakerCmp, libraryCmp)
-              )[0];
-            });
+            ).map(select);
             for (const stream of perAddonStreams) {
               groupWinners.push(stream);
             }
             break;
           }
+        }
+
+        const partitionKey = (s: ParsedStream) => partitionOf(mode, s);
+        const typeWinners = groupWinners.slice(winnersBefore);
+        for (const winner of typeWinners) {
+          winnerMode.set(winner, mode);
+          winnerType.set(winner, type);
+          discardedBy.set(
+            winner,
+            rawTypeStreams.filter(
+              (s) => s !== winner && partitionKey(s) === partitionKey(winner)
+            )
+          );
+        }
+        // Copies set aside by the library setting, with no winner of their
+        // own key in this type, are placed below with the other drops.
+        for (const s of rawTypeStreams) {
+          if (
+            typeStreams !== rawTypeStreams &&
+            !s.library &&
+            !typeWinners.some((w) => partitionKey(w) === partitionKey(s))
+          )
+            droppedEarly.push({ stream: s, by: type });
+        }
+      }
+
+      // Copies removed by the multi-group behaviour never reached a partition.
+      const typed = new Set<ParsedStream>();
+      for (const list of streamsByType.values())
+        for (const s of list) typed.add(s);
+      // Cached results displace the others; failing that, P2P displaces uncached.
+      const displacer = streamsByType.has('cached') ? 'cached' : 'p2p';
+      for (const s of group)
+        if (!typed.has(s)) droppedEarly.push({ stream: s, by: displacer });
+
+      // Those of the displacers in the stream's own partition, else all.
+      const ownersOf = (displacers: ParsedStream[], s: ParsedStream) => {
+        const matching = displacers.filter(
+          (w) => partitionOf(modeOf(w), w) === partitionOf(modeOf(w), s)
+        );
+        return matching.length > 0 ? matching : displacers;
+      };
+
+      // A drop belongs to the winners of the type that displaced it whose
+      // partition it matches (same addon for per_addon, same service for
+      // per_service). With no match, it was displaced by that whole type.
+      for (const { stream: dropped, by } of droppedEarly) {
+        let displacers = [
+          ...new Set([
+            ...groupWinners.filter((w) => winnerType.get(w) === by),
+            ...retainedOf(by),
+          ]),
+        ];
+        // Conservative drops an uncached copy only for a cached copy on the
+        // same service. That copy may itself have lost winner selection, so
+        // the displacers are the survivors standing in for those copies: the
+        // copy itself if it survived, otherwise the winner of its partition.
+        if (
+          deduplicator.multiGroupBehaviour === 'conservative' &&
+          by === 'cached' &&
+          typeOf.get(dropped) === 'uncached'
+        ) {
+          const copies = (streamsByType.get('cached') ?? []).filter(
+            (c) => c.service?.id === dropped.service?.id
+          );
+          const standIns = copies.flatMap((c) => {
+            const direct = displacers.filter(
+              (w) =>
+                c === w ||
+                (!processedStreams.has(c) &&
+                  winnerMode.has(w) &&
+                  partitionOf(winnerMode.get(w), c) ===
+                    partitionOf(winnerMode.get(w), w))
+            );
+            // A copy with no stand-in was filtered out by the library
+            // setting, so follow it to whoever it is attributed to.
+            return direct.length > 0 ? direct : ownersOf(displacers, c);
+          });
+          displacers = displacers.filter((w) => standIns.includes(w));
+        }
+        for (const owner of ownersOf(displacers, dropped)) {
+          attributed.add(owner);
+          const list = discardedBy.get(owner) ?? [];
+          list.push(dropped);
+          discardedBy.set(owner, list);
+        }
+      }
+
+      // Record which other addons' and services' copies each winner displaced.
+      // Only copies discarded in the winner's own partition count, retained
+      // streams (excluded addons, passthrough, deduplication disabled) never
+      // do, and what a discarded winner had itself displaced is carried over.
+      // Copies from the winner's own addon or service are not listed.
+      for (const winner of new Set([...groupWinners, ...attributed])) {
+        const losers = (discardedBy.get(winner) ?? []).filter(
+          (l) =>
+            l !== winner &&
+            !groupWinners.includes(l) &&
+            !processedStreams.has(l)
+        );
+
+        if (!losers.length) continue;
+        const names = [...(winner.dedupedAddons ?? [])];
+        const services = [...(winner.dedupedServices ?? [])];
+        const priority = new Map(
+          Object.entries(winner.dedupedAddonPriority ?? {})
+        );
+        const setPriority = (name: string, index: number) => {
+          if (index >= 0)
+            priority.set(name, Math.min(index, priority.get(name) ?? index));
+        };
+        const addName = (name?: string) => {
+          if (name && name !== winner.addon?.name && !names.includes(name))
+            names.push(name);
+        };
+        const addService = (id?: string) => {
+          if (id && id !== winner.service?.id && !services.includes(id))
+            services.push(id);
+        };
+        for (const loser of losers) {
+          if (
+            loser.addon &&
+            !(winner.addon && loser.addon.preset.id === winner.addon.preset.id)
+          ) {
+            addName(loser.addon.name);
+            setPriority(
+              loser.addon.name,
+              this.userData.presets.findIndex(
+                (p) => p.instanceId === loser.addon.preset.id
+              )
+            );
+          }
+          loser.dedupedAddons?.forEach(addName);
+          Object.entries(loser.dedupedAddonPriority ?? {}).forEach(
+            ([name, index]) => setPriority(name, index)
+          );
+          addService(loser.service?.id);
+          loser.dedupedServices?.forEach(addService);
+        }
+        // List both in config order; anything not in the config goes last.
+        const last = Number.MAX_SAFE_INTEGER;
+        const addonRank = (name: string) => priority.get(name) ?? last;
+        const serviceRank = (id: string) => {
+          const index =
+            this.userData.services?.findIndex((s) => s.id === id) ?? -1;
+          return index === -1 ? last : index;
+        };
+        if (names.length > 0) {
+          winner.dedupedAddons = names.sort(
+            (a, b) => addonRank(a) - addonRank(b)
+          );
+          winner.dedupedAddonPriority = Object.fromEntries(
+            names.flatMap((name) => {
+              const index = priority.get(name);
+              return index === undefined ? [] : [[name, index]];
+            })
+          );
+        }
+        if (services.length > 0) {
+          winner.dedupedServices = services.sort(
+            (a, b) => serviceRank(a) - serviceRank(b)
+          );
         }
       }
 

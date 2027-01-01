@@ -344,6 +344,7 @@ export class ProwlarrAddon extends BaseDebridAddon<ProwlarrAddonConfig> {
         size: result.size,
         indexer: result.indexer,
         age: result.ageHours >= 0 ? Math.ceil(result.ageHours) : undefined,
+        publishedAt: toUnixSeconds(result.publishDate) ?? undefined,
         type: 'torrent',
       });
     }
@@ -373,6 +374,7 @@ export class ProwlarrAddon extends BaseDebridAddon<ProwlarrAddonConfig> {
         hash,
         nzb: nzbUrl,
         age: result.ageHours >= 0 ? Math.ceil(result.ageHours) : undefined,
+        publishedAt: toUnixSeconds(result.publishDate) ?? undefined,
         title: result.title,
         size: result.size,
         indexer: result.indexer,
@@ -382,7 +384,7 @@ export class ProwlarrAddon extends BaseDebridAddon<ProwlarrAddonConfig> {
       const releaseKey = usenetKey(
         result.size,
         null,
-        toUnixSeconds(result.publishDate)
+        nzb.publishedAt ?? null
       );
       if (releaseKey) nzb.releaseKey = releaseKey;
       nzbs.push(nzb);

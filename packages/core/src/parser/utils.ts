@@ -468,6 +468,14 @@ export function parseDuration(
   return totalMilliseconds;
 }
 
+// Capture relative minutes before the numeric parser rounds up to whole
+// hours. This estimate is for display only, never for release identity.
+export function minuteAgeTimestamp(age: unknown): number | undefined {
+  if (typeof age !== 'string' || !/^\d+m$/i.test(age)) return undefined;
+  const seconds = Math.floor(Date.now() / 1000) - parseInt(age, 10) * 60;
+  return seconds > 0 ? seconds : undefined;
+}
+
 export function parseAgeString(ageString: string): number | undefined {
   const match = ageString.match(/^(\d+)([a-zA-Z])$/);
   if (!match) {

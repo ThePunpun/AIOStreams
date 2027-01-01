@@ -83,6 +83,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
       if (typeof result.newznab?.usenetdate === 'string') {
         date = result.newznab.usenetdate;
       }
+      const publishedAt = toUnixSeconds(date);
       const age = date ? ageInHoursSince(date) : undefined;
       const parsedMediaInfo = parseNabParsedFileInfo({
         audioLanguages: result.newznab?.language,
@@ -92,7 +93,8 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
         confirmed: meta.searchType === 'id',
         hash,
         nzb: nzbUrl,
-        age: age,
+        age,
+        publishedAt: publishedAt ?? undefined,
         title: result.title,
         indexer:
           result.newznab?.sourceIndexerName?.toString() ??
@@ -121,7 +123,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
         typeof result.newznab?.poster === 'string'
           ? result.newznab.poster
           : null,
-        toUnixSeconds(date)
+        publishedAt
       );
       if (releaseKey) {
         nzb.releaseKey = releaseKey;

@@ -46,3 +46,36 @@ export function isProbablyObfuscated(filename: string): boolean {
   // Default: obfuscated.
   return true;
 }
+
+/**
+ * Search results need stronger evidence than the archive display heuristic:
+ * even "S05E07.mkv" passes that test. Accept hashes, UUIDs and dense random
+ * tokens, but keep readable release names and compact episode labels.
+ */
+export function isOpaqueVideoName(name: string): boolean {
+  const stem = name.replace(/\.[a-z0-9]{2,5}$/i, '');
+  if (/^(?:[a-f\d]{24,}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(stem))
+    return true;
+  if (
+    !/^[a-z\d]{16,128}$/i.test(stem) ||
+    /^(?:s\d+e|\d+x)\d|(?:s\d+e|\dx)\d+$|(?:480|720|1080|2160)p|[xh]26[45]|sample|trailer/i.test(
+      stem
+    ) ||
+    /[a-z]{7}|[a-z]{4}.*[a-z]{4}/.test(stem) ||
+    /chapter|season|episode|extras|part\d|disc\d/i.test(stem) ||
+    !isProbablyObfuscated(name)
+  )
+    return false;
+
+  // Require interleaved digits or repeated case changes throughout the
+  // token. A compact title plus a year or episode code is not enough.
+  const caseChanges = stem.match(/[a-z][A-Z]/g)?.length ?? 0;
+  const digitRuns = stem.match(/\d+/g)?.length ?? 0;
+  return (
+    (caseChanges >= 4 &&
+      digitRuns >= 1 &&
+      !/(?:[A-Z][a-z]{2,}){2}/.test(stem)) ||
+    ((digitRuns >= 5 || (digitRuns >= 3 && caseChanges >= 2)) &&
+      !/s\d+e\d/i.test(stem))
+  );
+}

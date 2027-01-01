@@ -15,7 +15,7 @@ import {
 } from '../utils/index.js';
 import { StreamParser } from '../parser/index.js';
 import { createLogger } from '../utils/index.js';
-import { parseAgeString } from '../parser/utils.js';
+import { minuteAgeTimestamp, parseAgeString } from '../parser/utils.js';
 import { releaseKeyKind } from '../release-blocklist/keys.js';
 
 const logger = createLogger('parser');
@@ -66,6 +66,7 @@ class AIOStreamsStreamParser extends StreamParser {
       service: aioStream.streamData?.service,
       duration: aioStream.streamData?.duration,
       library: aioStream.streamData?.library ?? false,
+      publishedAt: minuteAgeTimestamp(aioStream.streamData.age),
       age:
         typeof aioStream.streamData?.age === 'string'
           ? parseAgeString(aioStream.streamData?.age)

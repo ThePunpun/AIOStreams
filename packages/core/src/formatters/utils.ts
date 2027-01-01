@@ -327,6 +327,26 @@ export function formatHours(hours: number): string {
   return `${days}d`;
 }
 
+/** Use the publication time at render time, including for cached search results. */
+export function formatReleaseAge(
+  hours: number | undefined,
+  publishedAt?: number
+): string | null {
+  // A provider may use zero for an unknown date. Trust zero elapsed time
+  // only when there is a valid publication timestamp.
+  const ms =
+    publishedAt && publishedAt > 0 ? Date.now() - publishedAt * 1000 : NaN;
+  const minutes =
+    Number.isFinite(ms) && ms >= 0
+      ? Math.floor(ms / 60_000)
+      : hours && hours > 0 && Number.isFinite(hours)
+        ? Math.floor(hours * 60)
+        : undefined;
+  if (minutes === undefined) return null;
+  if (minutes < 60) return minutes ? `${minutes}m` : '<1m';
+  return formatHours(Math.floor(minutes / 60));
+}
+
 export function makeSmall(code: string): string {
   return code
     .split('')

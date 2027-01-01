@@ -1,6 +1,6 @@
 ﻿import type { MediaTrack, ParsedStream, UserData } from '../db/schemas.js';
 import * as constants from '../utils/constants.js';
-import { formatHours, makeSmall } from './utils.js';
+import { formatReleaseAge, makeSmall } from './utils.js';
 import { languageToCode, languageToEmoji } from '../utils/languages.js';
 import { describedTracks } from '../utils/media-info.js';
 import { compileTemplate as engineCompileTemplate } from './engine/compile.js';
@@ -222,11 +222,14 @@ export interface ParseValue {
     shortName: string | null;
     name: string | null;
     cached: boolean | null;
+    deduped: string[];
+    shortDeduped: string[];
   };
   addon?: {
     name: string | null;
     presetId: string | null;
     manifestUrl: string | null;
+    deduped: string[];
   };
   debug?: {
     json: string | null;
@@ -618,7 +621,7 @@ export abstract class BaseFormatter {
       getFieldValues('visualTags')
     );
 
-    const formattedAge = stream.age ? formatHours(stream.age) : null;
+    const formattedAge = formatReleaseAge(stream.age, stream.publishedAt);
     const parseValue: ParseValue = {
       get user() {
         return userLists();
@@ -835,6 +838,7 @@ export abstract class BaseFormatter {
         name: stream.addon?.name || null,
         presetId: stream.addon?.preset?.type || null,
         manifestUrl: stream.addon?.manifestUrl || null,
+        deduped: stream.dedupedAddons ?? [],
       },
       service: {
         id: stream.service?.id || null,
@@ -850,6 +854,18 @@ export abstract class BaseFormatter {
           : null,
         cached:
           stream.service?.cached !== undefined ? stream.service?.cached : null,
+        deduped: (stream.dedupedServices ?? []).map(
+          (id) =>
+            Object.values(constants.SERVICE_DETAILS).find(
+              (service) => service.id === id
+            )?.name || id
+        ),
+        shortDeduped: (stream.dedupedServices ?? []).map(
+          (id) =>
+            Object.values(constants.SERVICE_DETAILS).find(
+              (service) => service.id === id
+            )?.shortName || id
+        ),
       },
     };
     // spreading invokes the getters above, so every field is still present,

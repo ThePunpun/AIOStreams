@@ -134,7 +134,7 @@ export function settingsSnapshot(): Record<string, unknown> {
   return out;
 }
 
-export const MAX_CUSTOM_CSS = 20_000;
+export const MAX_CUSTOM_CSS = 150_000;
 
 export const MAX_CSS_ITEMS = 20;
 

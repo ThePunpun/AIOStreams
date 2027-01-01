@@ -238,6 +238,7 @@ export class TorBoxSearchAddon extends BaseDebridAddon<TorBoxSearchAddonConfig> 
       indexer: torrent.indexer,
       seeders: torrent.seeders,
       age: torrent.age,
+      publishedAt: torrent.publishedAt,
     };
   }
 
@@ -250,6 +251,7 @@ export class TorBoxSearchAddon extends BaseDebridAddon<TorBoxSearchAddonConfig> 
       size: torrent.size,
       indexer: torrent.indexer,
       age: torrent.age,
+      publishedAt: torrent.publishedAt,
     };
   }
 }

@@ -23,6 +23,7 @@ import {
   isCountryWrong,
   DebridDownload,
   isNotVideoFile,
+  VIDEO_FILE_EXTENSIONS,
   hasTooManySelectableFiles,
   isTorrentDebridService,
   isUsenetDebridService,
@@ -31,6 +32,8 @@ import {
   sentNzbHash,
   parseFileNames,
 } from '../../debrid/index.js';
+import { isOpaqueVideoName } from '../../usenet/nzb/obfuscation.js';
+import { stripReleaseExt } from '../../usenet/integration/naming.js';
 import { ParsedResult } from '@aiostreams/release-parser';
 import { parseTorrentTitleCached } from '../../parser/title.js';
 import { matchAnimeAbsolute } from '../../anime-database/episode-pairs.js';
@@ -761,7 +764,7 @@ async function processNZBsForDebridService(
   }[] = [];
   for (const nzb of nzbs) {
     if (turnSpent()) await nextTurn();
-    const nzbCheckResult = nzbCheckMap.get(nzb.hash ?? '');
+    let nzbCheckResult = nzbCheckMap.get(nzb.hash ?? '');
     if (nzbCheckResult?.status === 'failed') {
       logger.debug(`Skipping NZB as its status is failed`, {
         service: service.id,
@@ -806,6 +809,37 @@ async function processNZBsForDebridService(
       continue;
     }
 
+    // A native import exposes the payload name on subsequent searches. Random
+    // characters can then supply a spurious year, title or episode. Use the
+    // validated release for this search only. Playback still opens the same
+    // file by index/path and the library retains the original filename.
+    const only =
+      nzbCheckResult?.files?.length === 1 ? nzbCheckResult.files[0] : undefined;
+    const ext = only?.name?.slice(only.name.lastIndexOf('.'));
+    if (
+      service.id === constants.AIOSTREAMS_SERVICE &&
+      nzbCheckResult &&
+      only?.name &&
+      ext &&
+      VIDEO_FILE_EXTENSIONS.includes(ext.toLowerCase()) &&
+      isOpaqueVideoName(only.name) &&
+      parsedNzb.title &&
+      normTitles?.has(normaliseTitle(parsedNzb.title)) &&
+      (metadata?.mediaType === 'movie'
+        ? !parsedNzb.seasons?.length && !parsedNzb.episodes?.length
+        : metadata?.episode &&
+          parsedNzb.episodes?.length === 1 &&
+          parsedNzb.episodes[0] === metadata.episode &&
+          !parsedNzb.seasons?.some((season) => season !== metadata.season))
+    ) {
+      const stem = VIDEO_FILE_EXTENSIONS.includes(
+        effectiveTitle.slice(effectiveTitle.lastIndexOf('.')).toLowerCase()
+      )
+        ? effectiveTitle.slice(0, effectiveTitle.lastIndexOf('.'))
+        : stripReleaseExt(effectiveTitle);
+      const name = stem + ext;
+      nzbCheckResult = { ...nzbCheckResult, files: [{ ...only, name }] };
+    }
     validNZBs.push({ nzb, nzbCheckResult, parsedTitle: parsedNzb });
   }
 

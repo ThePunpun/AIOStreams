@@ -111,6 +111,7 @@ export class TsukihimeAddon extends BaseDebridAddon<BaseDebridConfig> {
     return {
       indexer: 'TsukiHime',
       group: result.group,
+      publishedAt: result.sourceDate,
       age: Math.ceil(
         (Date.now() - result.sourceDate * 1000) / (1000 * 60 * 60)
       ),

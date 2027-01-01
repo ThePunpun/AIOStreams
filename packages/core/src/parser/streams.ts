@@ -14,6 +14,7 @@ import { config as appConfig } from '../config/index.js';
 import FileParser from './file.js';
 import {
   parseAgeString,
+  minuteAgeTimestamp,
   parseDuration,
   extractInfoHashFromMagnet,
   convertFlagToLanguage,
@@ -191,6 +192,11 @@ class StreamParser {
     );
     parsedStream.library = this.getInLibrary(stream, parsedStream);
     parsedStream.age = this.getAge(stream, parsedStream);
+    if (
+      typeof stream.publishedAt === 'number' &&
+      Number.isFinite(stream.publishedAt)
+    )
+      parsedStream.publishedAt = stream.publishedAt;
     parsedStream.bitrate = this.getBitrate(stream, parsedStream);
     parsedStream.message = this.getMessage(stream, parsedStream);
 
@@ -426,6 +432,7 @@ class StreamParser {
     if (typeof publishDate === 'string') {
       const published = Date.parse(publishDate);
       if (!Number.isNaN(published)) {
+        currentParsedStream.publishedAt = Math.floor(published / 1000);
         return Math.ceil(Math.max(0, Date.now() - published) / 3_600_000);
       }
     }
@@ -435,6 +442,7 @@ class StreamParser {
     }
     const match = stream.description?.match(regex);
     if (match) {
+      currentParsedStream.publishedAt = minuteAgeTimestamp(match[1]);
       return parseAgeString(match[1]);
     }
 

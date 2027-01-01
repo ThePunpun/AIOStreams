@@ -1,3 +1,5 @@
+import { NewznabAddon } from '../builtins/newznab/addon.js';
+import { BuiltinStreamParser } from '../presets/builtin.js';
 import { before, after, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { settingsStore } from '../config/index.js';
@@ -15,7 +17,7 @@ import StreamFilterer from './filterer.js';
 import FileParser from '../parser/file.js';
 import { parseTorrentTitleCached } from '../parser/title.js';
 import { selectFileInTorrentOrNZB } from '../debrid/utils.js';
-import type { ParsedStream, UserData } from '../db/schemas.js';
+import type { Addon, ParsedStream, UserData } from '../db/schemas.js';
 import type { StreamContext } from './context.js';
 import { PlaybackInfoSchema, type DebridDownload } from '../debrid/base.js';
 
@@ -82,6 +84,122 @@ describe('movie release recovery through validation, filtering and playback', ()
     mock.method(RegexAccess, 'isRegexAllowed', async () => false);
   });
   after(() => mock.restoreAll());
+  it('keeps a native NZB visible after import without trusting random video names', async (t) => {
+    const title = 'Avengers: Doomsday';
+    const release = 'Avengers.Doomsday.2026.1080p.DCPRIP.x264-DKS';
+    const random = 'OaScX5X7S60ivKs2Nh9MS6huO4pI3xFo.mkv';
+    const size = 14924907000;
+    const request = context({
+      getMetadata: async () => ({
+        title,
+        titles: [{ title, language: 'en' }],
+        year: 2026,
+      }),
+    });
+    const addon = Object.assign(Object.create(NewznabAddon.prototype), {
+      name: 'Test',
+      userData: {},
+    });
+    const parser = new BuiltinStreamParser({
+      name: 'Test',
+      preset: { id: 'test', type: 'newznab' },
+    } as Addon);
+    let files: DebridDownload['files'];
+    t.mock.method(NativeService.prototype, 'checkNzbs', async () => [
+      { id: 'test', hash: 'test', status: 'cached', library: !!files, files },
+    ]);
+    const search = async (
+      names: string[],
+      outer = release,
+      library = false,
+      episode?: number
+    ) => {
+      files = names.length
+        ? names.map((name, i) => ({ name, index: 4 + i, size }))
+        : undefined;
+      const result = await processNZBs(
+        [
+          {
+            type: 'usenet',
+            title: outer,
+            hash: 'test',
+            nzb: 'https://example.invalid/movie.nzb',
+            library,
+            size,
+          },
+        ],
+        [
+          {
+            id: 'aiostreams',
+            credential: Buffer.from(
+              JSON.stringify({ aiostreamsAuth: 'test-only' })
+            ).toString('base64url'),
+          },
+        ],
+        'tt21357150',
+        episode
+          ? { titles: [title], season: 1, episode }
+          : { mediaType: 'movie', titles: [title], year: 2026 }
+      );
+      assert.deepEqual(result.errors, []);
+      assert.deepEqual(files?.map((f) => f.name) ?? [], names);
+      const streams = result.results.map((item) => {
+        const raw = addon._createStream(item, 'test', { aiostreams: 'test' });
+        if (names.length === 1) assert.equal(raw.fileIdx, 4);
+        const parsed = parser.parse(raw);
+        assert.ok(!('skip' in parsed));
+        return parsed;
+      });
+      return episode
+        ? streams
+        : new StreamFilterer(options).filter(streams, request);
+    };
+    assert.deepEqual(FileParser.parse(random).episodes, [7]);
+    assert.equal((await search([])).length, 1);
+    for (const name of [
+      random,
+      'mBqRhLsBlX5X7aLpVwZoQfGuY.webm',
+      'mBqRhLsBlS05E07aLpVwZoQfGuY.mkv',
+      '6e3cfb59-54d5-4ea1-938c-6178bfeaaa54.mkv',
+      'aX43ZY1997DE43rEcB8Rx9p6tC5.mp4',
+      'b082fa0beaa644d3aa01045d5b8d0b36.mkv',
+    ]) {
+      for (const library of [false, true]) {
+        const [kept] = await search([name], release, library);
+        assert.ok(kept, name);
+        assert.equal(kept.parsedFile?.title, 'Avengers Doomsday');
+        assert.equal(kept.parsedFile?.year, '2026');
+        assert.equal(kept.parsedFile?.resolution, '1080p');
+        assert.equal(kept.parsedFile?.releaseGroup, 'DKS');
+        assert.equal(kept.size, size);
+      }
+    }
+    assert.deepEqual(FileParser.parse(random).episodes, [7]);
+    for (const name of [
+      'S05E07.mkv',
+      'TheVeryLongShowNameS05E07Finale.mkv',
+      'TheReallyLongShowTitle5X7Finale.mkv',
+      'Season1Episode2Part3Of4.mkv',
+      'Avengers.Doomsday.5x07.mkv',
+      'Avengers.Doomsday.1997.mkv',
+    ]) {
+      assert.equal((await search([name])).length, 0, name);
+    }
+    assert.equal(
+      (await search([random], release.replace('2026', '1997'))).length,
+      0
+    );
+    assert.equal(
+      (await search([random], release.replace('2026', 'S05E07'))).length,
+      0
+    );
+    const series = 'Avengers.Doomsday.S01E03.1080p.x264-DKS';
+    const [episode] = await search([random], series, true, 3);
+    assert.deepEqual(episode?.parsedFile?.episodes, [3]);
+    assert.equal((await search([random], series, true, 4)).length, 0);
+    assert.equal((await search(['S01E04.mkv'], series, true, 3)).length, 0);
+    assert.equal((await search([random, 'S05E08.mkv'])).length, 0);
+  });
   it('keeps South Park Bigger, Longer & Uncut with exact title matching', async () => {
     const title = 'South Park: Bigger, Longer & Uncut';
     const name =
